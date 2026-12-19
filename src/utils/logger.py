@@ -1,11 +1,17 @@
 import os
 import sys
 import glob
+import logging
 import datetime
+import threading
 import traceback
-from typing import Union
+from typing import Optional, Union
 
 from src.core.errors import DocumentError
+
+_SESSION_LOCK = threading.Lock()
+_SESSION_LOGGING_INITIALIZED = False
+_SESSION_LOG_FILE = None
 
 
 def get_log_dir() -> str:
@@ -88,3 +94,110 @@ def log_info(msg: str):
             f.write(entry)
     except Exception:
         pass
+
+
+class _TeeStream:
+    """Thread-safe stream wrapper duplicating stdout/stderr to output.log."""
+
+    def __init__(self, original_stream, log_file):
+        self._original = original_stream
+        self._log_file = log_file
+        self.encoding = getattr(original_stream, "encoding", "utf-8") or "utf-8"
+
+    def write(self, data: str) -> int:
+        if not data:
+            return 0
+        with _SESSION_LOCK:
+            if self._original is not None:
+                try:
+                    self._original.write(data)
+                except Exception:
+                    pass
+            if self._log_file is not None:
+                try:
+                    self._log_file.write(data)
+                    self._log_file.flush()
+                except Exception:
+                    pass
+        return len(data)
+
+    def flush(self):
+        with _SESSION_LOCK:
+            if self._original is not None:
+                try:
+                    self._original.flush()
+                except Exception:
+                    pass
+            if self._log_file is not None:
+                try:
+                    self._log_file.flush()
+                except Exception:
+                    pass
+
+    def isatty(self) -> bool:
+        if self._original is not None:
+            try:
+                return bool(self._original.isatty())
+            except Exception:
+                pass
+        return False
+
+    def fileno(self) -> int:
+        if self._original is not None:
+            return self._original.fileno()
+        raise OSError("Stream has no underlying file descriptor")
+
+
+def setup_session_logging(max_bytes: int = 5 * 1024 * 1024) -> Optional[str]:
+    """
+    Redirects stdout, stderr, and Python root logging to `<log_dir>/output.log`
+    while preserving console output when a terminal is attached.
+    Safe for PyInstaller GUI builds where sys.stdout/sys.stderr may be None.
+    """
+    global _SESSION_LOGGING_INITIALIZED, _SESSION_LOG_FILE
+    if _SESSION_LOGGING_INITIALIZED:
+        return os.path.join(get_log_dir(), "output.log")
+
+    try:
+        log_dir = get_log_dir()
+        log_path = os.path.join(log_dir, "output.log")
+
+        # Rotate output.log if it grows beyond max_bytes
+        if os.path.exists(log_path) and os.path.getsize(log_path) > max_bytes:
+            backup_path = log_path + ".1"
+            try:
+                if os.path.exists(backup_path):
+                    os.remove(backup_path)
+                os.replace(log_path, backup_path)
+            except Exception:
+                pass
+
+        _SESSION_LOG_FILE = open(log_path, "a", encoding="utf-8", errors="replace")
+        now_str = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        _SESSION_LOG_FILE.write(f"\n=== DocConvert Session Started: {now_str} ===\n")
+        _SESSION_LOG_FILE.flush()
+
+        sys.stdout = _TeeStream(sys.stdout, _SESSION_LOG_FILE)
+        sys.stderr = _TeeStream(sys.stderr, _SESSION_LOG_FILE)
+
+        root_logger = logging.getLogger()
+        if not root_logger.handlers:
+            logging.basicConfig(
+                level=logging.INFO,
+                format="%(asctime)s [%(levelname)s] %(name)s: %(message)s",
+                stream=sys.stdout,
+            )
+        else:
+            handler = logging.StreamHandler(sys.stdout)
+            handler.setFormatter(logging.Formatter("%(asctime)s [%(levelname)s] %(name)s: %(message)s"))
+            root_logger.addHandler(handler)
+
+        _SESSION_LOGGING_INITIALIZED = True
+        print(f"[LOGGER] Session output logging initialized: {log_path}")
+        return log_path
+    except Exception as e:
+        try:
+            print(f"[LOGGER] Failed to initialize session output.log: {e}")
+        except Exception:
+            pass
+        return None

@@ -169,12 +169,20 @@ class ActivityBar(ft.Container):
             on_click=self._handle_item_click,
             is_active=(active_tab == "youtube"),
         )
+        self.item_transcribe = ActivityBarItem(
+            name="transcribe",
+            icon=ft.Icons.MIC_ROUNDED,
+            tooltip=t("activity_bar.transcribe"),
+            on_click=self._handle_item_click,
+            is_active=(active_tab == "transcribe"),
+        )
 
         self._items = {
             "explorer": self.item_explorer,
             "search": self.item_search,
             "backlinks": self.item_backlinks,
             "youtube": self.item_youtube,
+            "transcribe": self.item_transcribe,
         }
 
         self.top_column = ft.Column(
@@ -183,6 +191,7 @@ class ActivityBar(ft.Container):
                 self.item_search,
                 self.item_backlinks,
                 self.item_youtube,
+                self.item_transcribe,
             ],
             spacing=4,
             horizontal_alignment=ft.CrossAxisAlignment.CENTER,
@@ -245,3 +254,4 @@ class ActivityBar(ft.Container):
         self.item_search.update_tooltip(t("activity_bar.search"))
         self.item_backlinks.update_tooltip(t("activity_bar.backlinks"))
         self.item_youtube.update_tooltip(t("activity_bar.youtube"))
+        self.item_transcribe.update_tooltip(t("activity_bar.transcribe"))

@@ -66,15 +66,19 @@ class TestWhisperService(unittest.TestCase):
         """
         Verify that device detection returns CUDA float16 when an NVIDIA GPU with usable CUDA is available.
         """
-        with patch("src.services.hardware_detector.get_hardware_info") as mock_hw:
-            mock_info = MagicMock()
-            mock_info.cuda_usable = True
-            mock_info.vram_free_mb = 4000
-            mock_hw.return_value = mock_info
+        mock_ct2 = MagicMock()
+        mock_ct2.get_cuda_device_count.return_value = 1
+        mock_ct2.get_supported_compute_types.return_value = {"float16", "int8"}
+        with patch.dict("sys.modules", {"ctranslate2": mock_ct2}):
+            with patch("src.services.hardware_detector.get_hardware_info") as mock_hw:
+                mock_info = MagicMock()
+                mock_info.cuda_usable = True
+                mock_info.vram_free_mb = 4000
+                mock_hw.return_value = mock_info
 
-            device, compute_type = get_optimal_device_and_compute_type()
-            self.assertEqual(device, "cuda")
-            self.assertEqual(compute_type, "float16")
+                device, compute_type = get_optimal_device_and_compute_type()
+                self.assertEqual(device, "cuda")
+                self.assertEqual(compute_type, "float16")
 
     def test_transcribe_file_not_found(self):
         """

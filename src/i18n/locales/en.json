@@ -458,6 +458,7 @@
   "activity_bar.explorer": "Explorer (Ctrl+B)",
   "activity_bar.search": "Search & Replace (Ctrl+F)",
   "activity_bar.youtube": "YouTube Companion",
+  "activity_bar.transcribe": "Transcribe Audio / Video",
   "activity_bar.backlinks": "Backlinks & Knowledge Graph",
   "backlinks.title": "Backlinks",
   "backlinks.linked_refs": "Linked References",

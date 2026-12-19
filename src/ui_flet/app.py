@@ -354,8 +354,15 @@ class DocumentConvertApp:
             pass
 
         def _on_global_job_changed(job: Optional[TranscriptionJob]):
-            is_running = job is not None
-            self.activity_bar.set_item_loading("youtube", is_running)
+            if job is None:
+                self.activity_bar.set_item_loading("youtube", False)
+                self.activity_bar.set_item_loading("transcribe", False)
+            elif job.job_type in ("local_media", "local_audio", "local_video"):
+                self.activity_bar.set_item_loading("youtube", False)
+                self.activity_bar.set_item_loading("transcribe", True)
+            else:
+                self.activity_bar.set_item_loading("youtube", True)
+                self.activity_bar.set_item_loading("transcribe", False)
 
         manager.subscribe_global(_on_global_job_changed)
 
@@ -745,13 +752,14 @@ class DocumentConvertApp:
                 self._show_editor_view(auto_select_edit=False)
             self.layout_controller.toggle_sidebar(e=True, tab_name="backlinks")
         elif tab_name == "youtube":
+            self.file_controller.trigger_youtube_import(None)
+        elif tab_name == "transcribe":
             from src.services.transcription_manager import TranscriptionJobManager
             mgr = TranscriptionJobManager.get_instance()
             local_job = mgr.get_active_job(job_types=["local_media", "local_audio", "local_video"])
-            if local_job:
-                self.file_controller.trigger_media_transcribe(default_file_path=local_job.source)
-            else:
-                self.file_controller.trigger_youtube_import(None)
+            self.file_controller.trigger_media_transcribe(
+                default_file_path=local_job.source if local_job else None
+            )
 
     async def _on_open_workspace_folder(self, e=None):
         folder = await pick_directory_async(self.page, self.file_picker_in)

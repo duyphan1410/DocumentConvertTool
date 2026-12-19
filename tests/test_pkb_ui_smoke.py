@@ -47,6 +47,8 @@ class TestPKBUISmoke(unittest.TestCase):
         bar = ActivityBar(on_tab_selected=dummy_cb)
         self.assertIsNotNone(bar.item_backlinks)
         self.assertEqual(bar.item_backlinks.name, "backlinks")
+        self.assertIsNotNone(bar.item_transcribe)
+        self.assertEqual(bar.item_transcribe.name, "transcribe")
 
     def test_explorer_tag_filter_visibility_lifecycle(self):
         """Verifies tag filter label and dropdown visibility on init, load, and close workspace."""

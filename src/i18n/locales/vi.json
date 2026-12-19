@@ -458,6 +458,7 @@
   "activity_bar.explorer": "Cây thư mục (Ctrl+B)",
   "activity_bar.search": "Tìm kiếm & Thay thế (Ctrl+F)",
   "activity_bar.youtube": "YouTube Companion",
+  "activity_bar.transcribe": "Nhận diện Audio / Video",
   "activity_bar.backlinks": "Liên kết ngược & Mạng lưới ghi chú",
   "backlinks.title": "Liên kết ngược (Backlinks)",
   "backlinks.linked_refs": "Đã liên kết (Linked)",

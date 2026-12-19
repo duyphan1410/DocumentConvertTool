@@ -662,8 +662,13 @@ class LayoutController:
             def on_save_confirm():
                 async def _save_and_close():
                     if file_controller:
-                        if tab.in_path and os.path.exists(os.path.dirname(tab.in_path)):
-                            file_controller.handle_save_shortcut()
+                        if self.state.active_tab_id != tab_id:
+                            self.handle_doc_tab_selected(tab_id)
+                        can_fast_save = (
+                            (tab.in_path and tab.in_path.lower().endswith(".md") and os.path.exists(os.path.dirname(tab.in_path)))
+                            or (tab.out_path and tab.out_path.lower().endswith(".md") and os.path.exists(os.path.dirname(tab.out_path)))
+                        )
+                        if can_fast_save and file_controller.handle_save_shortcut():
                             self._force_close_tab(tab_id)
                         elif hasattr(file_controller, "async_save_markdown"):
                             saved = await file_controller.async_save_markdown()
@@ -819,8 +824,11 @@ class LayoutController:
             def on_save_confirm():
                 async def _save_and_next():
                     if file_controller:
-                        if tab.in_path and os.path.exists(os.path.dirname(tab.in_path)):
-                            file_controller.handle_save_shortcut()
+                        can_fast_save = (
+                            (tab.in_path and tab.in_path.lower().endswith(".md") and os.path.exists(os.path.dirname(tab.in_path)))
+                            or (tab.out_path and tab.out_path.lower().endswith(".md") and os.path.exists(os.path.dirname(tab.out_path)))
+                        )
+                        if can_fast_save and file_controller.handle_save_shortcut():
                             self._force_close_tab(current_id)
                             self._close_tabs_sequentially(remaining_ids)
                         elif hasattr(file_controller, "async_save_markdown"):

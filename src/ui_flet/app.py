@@ -660,9 +660,15 @@ class DocumentConvertApp:
         self.file_path_bar.set_out_label(mode_cfg["out_label"])
         out_ext = mode_cfg["out_ext"]
 
+        active_tab = self.state.active_tab
         if self.state.in_path:
             in_base, _ = os.path.splitext(self.state.in_path)
-            self.state.out_path = f"{in_base}{out_ext}"
+            if active_tab and active_tab.selected_pages and out_ext == ".md":
+                from src.utils.pdf_pages import format_page_ranges
+                page_label = format_page_ranges(active_tab.selected_pages)
+                self.state.out_path = f"{in_base}_p{page_label}{out_ext}" if page_label else f"{in_base}{out_ext}"
+            else:
+                self.state.out_path = f"{in_base}{out_ext}"
         else:
             self.state.out_path = os.path.abspath(f"output{out_ext}")
 
@@ -680,23 +686,30 @@ class DocumentConvertApp:
         cur_text = self.editor_view.get_text() if hasattr(self, "editor_view") else ""
         if cur_text and hasattr(self.preview, "set_content"):
             base_dir = os.path.dirname(self.state.in_path) if self.state.in_path else None
-            active_tab = self.state.active_tab
             sid = active_tab.media_session_id if active_tab else None
             self.preview.set_content(cur_text, base_dir=base_dir, session_id=sid)
 
-        # Trigger dynamic reload if user switches between regular PDF -> MD and PDF Scan -> MD
+        # Trigger dynamic reload ONLY when user explicitly switches between PDF -> MD and PDF Scan -> MD on a loaded tab
+        is_tab_loading = bool(active_tab and active_tab.is_loading)
         if (
-            self.state.in_path
+            not is_tab_loading
+            and self.state.in_path
             and self.state.in_path.lower().endswith(".pdf")
             and old_mode != new_mode
-            and (old_mode in ("PDF -> MD", "PDF Scan -> MD") or new_mode in ("PDF -> MD", "PDF Scan -> MD"))
+            and old_mode in ("PDF -> MD", "PDF Scan -> MD")
+            and new_mode in ("PDF -> MD", "PDF Scan -> MD")
             and hasattr(self, "file_controller")
         ):
-            active_tab = self.state.active_tab
             if active_tab:
                 active_tab.current_mode = new_mode
-            import asyncio
-            asyncio.create_task(self.file_controller.open_file_by_path(self.state.in_path, force_reload=True))
+            sel_pages = list(active_tab.selected_pages) if (active_tab and active_tab.selected_pages is not None) else None
+            asyncio.create_task(
+                self.file_controller.open_file_by_path(
+                    self.state.in_path,
+                    force_reload=True,
+                    pages=sel_pages,
+                )
+            )
 
         try:
             self.page.update()
@@ -813,14 +826,42 @@ class DocumentConvertApp:
             print(f"[App] Failed to spawn new window: {ex}")
 
     async def _on_explorer_file_clicked(self, file_path: str):
+        print("[DEBUG] explorer click:", file_path)
         ext = os.path.splitext(file_path)[1].lower()
         if ext in (
             ".mp3", ".wav", ".m4a", ".flac", ".aac", ".ogg",
             ".mp4", ".mkv", ".avi", ".mov", ".webm",
         ):
             self.file_controller.trigger_media_transcribe(default_file_path=file_path)
-        else:
-            await self.file_controller.open_file_by_path(file_path)
+            return
+
+        if ext == ".pdf":
+            from src.utils.pdf_pages import get_pdf_page_count
+            total_pages = await asyncio.to_thread(get_pdf_page_count, file_path)
+            print("[DEBUG] total_pages:", total_pages)
+            if total_pages > 10:
+                from src.ui_flet.components.page_select_dialog import show_page_select_dialog
+                fname = os.path.basename(file_path)
+
+                def on_pages_selected(selected_pages: list[int]):
+                    # print("[DEBUG] on_pages_selected:", selected_pages, type(selected_pages))
+                    asyncio.create_task(
+                        self.file_controller.open_file_by_path(
+                            file_path,
+                            pages=selected_pages,
+                        )
+                    )
+
+                show_page_select_dialog(
+                    page=self.page,
+                    filename=fname,
+                    total_pages=total_pages,
+                    on_confirmed=on_pages_selected,
+                    on_cancelled=None,
+                )
+                return
+
+        await self.file_controller.open_file_by_path(file_path)
 
     def _show_batch_converter(self, initial_source: str = ""):
         """Opens the Batch & Archive Converter modal dialog."""

@@ -6,6 +6,7 @@ Adheres to the project Lazy Import and Import Order Safety standards.
 """
 import io
 import gc
+import json
 import os
 import re
 import shutil
@@ -134,6 +135,38 @@ def preprocess_audio(
         return None
 
 
+def _ensure_large_v3_preprocessor_config(model_dir: str, model_id: str) -> None:
+    """
+    Ensures preprocessor_config.json (feature_size=128) exists for whisper-large-v3
+    so faster-whisper does not fall back to 80 mel bins.
+    """
+    if model_id != "whisper-large-v3":
+        return
+    cfg_path = os.path.join(model_dir, "preprocessor_config.json")
+    if os.path.exists(cfg_path):
+        return
+    try:
+        cfg = {
+            "chunk_length": 30,
+            "feature_extractor_type": "WhisperFeatureExtractor",
+            "feature_size": 128,
+            "hop_length": 160,
+            "n_fft": 400,
+            "n_samples": 480000,
+            "nb_max_frames": 3000,
+            "padding_side": "right",
+            "padding_value": 0.0,
+            "processor_class": "WhisperProcessor",
+            "return_attention_mask": False,
+            "sampling_rate": 16000,
+        }
+        with open(cfg_path, "w", encoding="utf-8") as f:
+            json.dump(cfg, f, indent=2)
+        print(f"[SPEECH] Created missing preprocessor_config.json (feature_size=128) in {model_dir}")
+    except Exception as e:
+        print(f"[WARN] Could not write preprocessor_config.json: {e}")
+
+
 def _run_whisper_segments(
     model: object,
     audio_data: object,
@@ -205,6 +238,7 @@ def transcribe_audio_whisper(
     if not os.path.isdir(model_dir):
         print(f"[DEBUG] Model directory not found: {model_dir}")
         raise FileNotFoundError(t("audio.model_dir_not_found", path=model_dir))
+    _ensure_large_v3_preprocessor_config(model_dir, model_id)
 
     # 1. Preprocess audio if input is a file path
     audio_data = audio_input

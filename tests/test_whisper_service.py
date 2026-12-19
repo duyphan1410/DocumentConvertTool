@@ -62,6 +62,26 @@ class TestWhisperService(unittest.TestCase):
             self.assertEqual(device, "cpu")
             self.assertEqual(compute_type, "int8")
 
+    def test_ensure_large_v3_preprocessor_config(self):
+        """
+        Verify whisper-large-v3 gets preprocessor_config.json with feature_size=128 if missing.
+        """
+        import json
+        import shutil
+        import tempfile
+        from src.services.whisper_service import _ensure_large_v3_preprocessor_config
+
+        tmp_dir = tempfile.mkdtemp()
+        try:
+            _ensure_large_v3_preprocessor_config(tmp_dir, "whisper-large-v3")
+            cfg_path = os.path.join(tmp_dir, "preprocessor_config.json")
+            self.assertTrue(os.path.isfile(cfg_path))
+            with open(cfg_path, "r", encoding="utf-8") as f:
+                data = json.load(f)
+            self.assertEqual(data.get("feature_size"), 128)
+        finally:
+            shutil.rmtree(tmp_dir, ignore_errors=True)
+
     def test_optimal_device_cuda_selection(self):
         """
         Verify that device detection returns CUDA float16 when an NVIDIA GPU with usable CUDA is available.

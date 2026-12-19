@@ -924,10 +924,11 @@ class PDFModule(BaseDocumentModule):
         self,
         file_path: str,
         progress_callback: Optional[Callable[[int, int, str, Optional[str]], None]] = None,
+        pages: Optional[list[int]] = None,
     ) -> str:
         """
         Extracts PDF content to clean Markdown text with table structure recognition using pdfplumber.
-        Supports table stitching across page breaks and image deduplication.
+        Supports table stitching across page breaks, image deduplication, and selective page extraction.
         """
         if not os.path.exists(file_path):
             raise FileNotFoundError(f"File not found: {file_path}")
@@ -960,8 +961,18 @@ class PDFModule(BaseDocumentModule):
             global_img_counter = 1
             last_progress_time = 0.0
 
+            target_pages_set = set(pages) if pages is not None else None
+            processed_counter = 0
+
             with pdfplumber.open(file_path) as pdf:
+                total_in_pdf = len(pdf.pages)
+                actual_total = len(target_pages_set) if target_pages_set is not None else total_in_pdf
                 for page_idx, raw_page in enumerate(pdf.pages):
+                    current_page_num = page_idx + 1
+                    if target_pages_set is not None and current_page_num not in target_pages_set:
+                        continue
+
+                    processed_counter += 1
                     # Determine true page bbox bounds and filter ghost characters
                     p_x0, p_top, p_x1, p_bottom = raw_page.bbox
                     page = raw_page.filter(
@@ -1163,13 +1174,14 @@ class PDFModule(BaseDocumentModule):
                             "content": img_obj["content"]
                         })
                             
-                    if page_idx < len(pdf.pages) - 1:
+                    # Only append page break if this is not the last processed page
+                    is_last_item = (processed_counter >= actual_total)
+                    if not is_last_item:
                         doc_elements.append({"type": "page_break", "content": "\n\n---\n\n"})
 
                     if progress_callback:
                         now = time.time()
-                        is_last_page = (page_idx >= len(pdf.pages) - 1)
-                        if is_last_page or (now - last_progress_time >= 1.0):
+                        if is_last_item or (now - last_progress_time >= 1.0):
                             last_progress_time = now
                             try:
                                 partial_parts = []
@@ -1185,14 +1197,18 @@ class PDFModule(BaseDocumentModule):
                                     elif el["type"] == "page_break":
                                         partial_parts.append(el["content"])
                                 partial_md = "\n\n".join(partial_parts)
+                                if target_pages_set is not None:
+                                    msg = f"Đang đọc phần {processed_counter}/{actual_total} (trang {current_page_num})"
+                                else:
+                                    msg = f"Trang {current_page_num}/{total_in_pdf}"
                                 res = progress_callback(
-                                    page_idx + 1,
-                                    len(pdf.pages),
-                                    f"Trang {page_idx + 1}/{len(pdf.pages)}",
+                                    processed_counter,
+                                    actual_total,
+                                    msg,
                                     partial_md,
                                 )
                                 if res is False:
-                                    print(f"[DEBUG] PDFModule: Ingestion cancelled by caller on page {page_idx + 1}")
+                                    print(f"[DEBUG] PDFModule: Ingestion cancelled by caller on page {current_page_num}")
                                     break
                             except Exception:
                                 pass
@@ -1263,8 +1279,10 @@ class PDFModule(BaseDocumentModule):
                 if pages_text:
                     return "\n\n---\n\n".join(pages_text)
                 return "*(Empty PDF)*"
-            except Exception:
-                pass
+            except Exception as e:
+                if pages is not None:
+                    raise RuntimeError(f"Không đọc được các trang đã chọn: {e}") from e
+                print(f"[DEBUG] pdfplumber table extraction failed: {e}. Falling back to PyMuPDF / MarkItDown.", file=sys.stderr)
 
             raise RuntimeError(f"PDF Ingestion Error: Failed to extract text layer from PDF file. Detail: {str(e)}")
 

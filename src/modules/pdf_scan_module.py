@@ -302,12 +302,14 @@ class PDFScanModule(BaseDocumentModule):
         self,
         file_path: str,
         progress_callback: Optional[Callable[[int, int, str], None]] = None,
+        pages: Optional[List[int]] = None,
     ) -> str:
         """
         Executes 3-step pipeline:
         1. Rasterize PDF to 300 DPI images via PyMuPDF.
         2. Tesseract OCR with Vietnamese language pack.
         3. Parse legal hierarchy and stitch document pages into clean Markdown.
+        Supports selective page extraction via pages parameter.
         """
         if not os.path.exists(file_path):
             raise FileNotFoundError(f"File không tồn tại: {file_path}")
@@ -342,19 +344,31 @@ class PDFScanModule(BaseDocumentModule):
         if total_pages == 0:
             return ""
 
+        target_pages_set = set(pages) if pages is not None else None
+        actual_total = len(target_pages_set) if target_pages_set is not None else total_pages
+        processed_counter = 0
+
         raw_pages_lines: List[List[str]] = []
 
-        logger.info(f"Bắt đầu OCR Scanned PDF '{os.path.basename(file_path)}' ({total_pages} trang)...")
+        logger.info(f"Bắt đầu OCR Scanned PDF '{os.path.basename(file_path)}' ({actual_total}/{total_pages} trang)...")
 
         # 3. Rasterize & OCR per page
         for page_idx in range(total_pages):
             current_page_num = page_idx + 1
+            if target_pages_set is not None and current_page_num not in target_pages_set:
+                continue
+
+            processed_counter += 1
 
             if progress_callback:
+                if target_pages_set is not None:
+                    msg = f"Đang xử lý OCR phần {processed_counter}/{actual_total} (trang {current_page_num})..."
+                else:
+                    msg = f"Đang xử lý OCR trang {current_page_num}/{total_pages}..."
                 res = progress_callback(
-                    current_page_num,
-                    total_pages,
-                    f"Đang xử lý OCR trang {current_page_num}/{total_pages}...",
+                    processed_counter,
+                    actual_total,
+                    msg,
                 )
                 if res is False:
                     break

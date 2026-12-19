@@ -38,6 +38,7 @@ def load_document(
     session_id: Optional[str] = None,
     module_name: Optional[str] = None,
     progress_callback: Optional[Callable[[int, int, str], None]] = None,
+    pages: Optional[List[int]] = None,
 ) -> LoadResult:
     """
     Loads document file through the Validation Pipeline and Module Importers.
@@ -124,10 +125,13 @@ def load_document(
     try:
         import inspect
         sig = inspect.signature(module.load_to_markdown)
+        kwargs = {}
         if "progress_callback" in sig.parameters and progress_callback is not None:
-            content = module.load_to_markdown(clean_path, progress_callback=progress_callback)
-        else:
-            content = module.load_to_markdown(clean_path)
+            kwargs["progress_callback"] = progress_callback
+        if "pages" in sig.parameters and pages is not None:
+            kwargs["pages"] = pages
+        # print("[DEBUG] load_document kwargs keys:", list(kwargs.keys()), "pages:", pages)
+        content = module.load_to_markdown(clean_path, **kwargs)
         mode = f"{module.name} -> MD"
         return LoadResult(success=True, content=content, mode=mode, path=clean_path, session_id=actual_session_id)
     except Exception as exc:

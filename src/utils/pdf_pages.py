@@ -126,3 +126,22 @@ def parse_page_selection(query: str, max_pages: int) -> List[int]:
 
     logger.debug("Successfully parsed %d pages: min=%d, max=%d", len(sorted_res), sorted_res[0], sorted_res[-1])
     return sorted_res
+
+
+def format_page_ranges(pages: Optional[List[int]]) -> str:
+    """
+    Formats a list of 1-based page numbers into compact range notation, e.g. [1, 2, 3, 5] -> '1-3,5'.
+    """
+    if not pages:
+        return ""
+    sorted_pages = sorted(set(pages))
+    ranges: List[str] = []
+    start = prev = sorted_pages[0]
+    for p in sorted_pages[1:]:
+        if p == prev + 1:
+            prev = p
+        else:
+            ranges.append(f"{start}-{prev}" if start != prev else f"{start}")
+            start = prev = p
+    ranges.append(f"{start}-{prev}" if start != prev else f"{start}")
+    return ",".join(ranges)

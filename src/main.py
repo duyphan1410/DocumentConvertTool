@@ -15,6 +15,9 @@ def main():
         return
 
     # 3. GUI Desktop Mode: Lazy load Flet framework and UI components
+    from src.utils.logger import setup_session_logging
+    setup_session_logging()
+
     import flet as ft
     from src.ui_flet.app import main as flet_main
     ft.app(target=flet_main)

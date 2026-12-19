@@ -19,13 +19,22 @@ from src.services.youtube_service import format_timestamp, _group_snippets_into_
 def get_optimal_device_and_compute_type() -> Tuple[str, str]:
     """
     Evaluates system hardware and selects the best inference device and compute type.
-    Uses CUDA float16 if an NVIDIA GPU with usable CUDA is present, otherwise CPU int8.
+    Uses CUDA float16 only if an NVIDIA GPU is detected AND CTranslate2 actually
+    reports usable CUDA devices/compute types; otherwise falls back to CPU int8.
     """
     try:
         from src.services.hardware_detector import get_hardware_info
         hw = get_hardware_info()
         if hw.cuda_usable and hw.vram_free_mb >= 1000:
-            return "cuda", "float16"
+            import ctranslate2
+            if ctranslate2.get_cuda_device_count() > 0:
+                supported = ctranslate2.get_supported_compute_types("cuda")
+                if "float16" in supported:
+                    return "cuda", "float16"
+                if "int8_float16" in supported:
+                    return "cuda", "int8_float16"
+                if "int8" in supported:
+                    return "cuda", "int8"
     except Exception as e:
         print(f"[DEBUG] Hardware detection error in whisper_service: {e}")
     return "cpu", "int8"
@@ -125,6 +134,38 @@ def preprocess_audio(
         return None
 
 
+def _run_whisper_segments(
+    model: object,
+    audio_data: object,
+    transcribe_kwargs: dict,
+    total_duration: float,
+    on_progress: Optional[Callable[[float, float], None]] = None,
+    cancel_event: Optional[object] = None,
+) -> Tuple[List[Tuple[float, str]], object]:
+    """Iterates Whisper segments with cancellation and progress reporting."""
+    results: List[Tuple[float, str]] = []
+    last_text = ""
+    segments, info = model.transcribe(audio_data, **transcribe_kwargs)
+    first_seg = True
+    for seg in segments:
+        if cancel_event is not None and cancel_event.is_set():
+            print("[SPEECH] Transcription cancelled by user.")
+            break
+        if first_seg:
+            print("[SPEECH] First segment received, streaming transcription...")
+            first_seg = False
+        text = seg.text.strip()
+        if text and text != last_text:
+            results.append((seg.start, text))
+            last_text = text
+        if on_progress and total_duration > 0:
+            try:
+                on_progress(min(seg.end, total_duration), total_duration)
+            except Exception:
+                pass
+    return results, info
+
+
 def transcribe_audio_whisper(
     audio_input: object,
     model_id: str,
@@ -132,6 +173,7 @@ def transcribe_audio_whisper(
     status_callback: Optional[Callable[[str], None]] = None,
     on_progress: Optional[Callable[[float, float], None]] = None,
     return_info: bool = False,
+    cancel_event: Optional[object] = None,
 ):
     """
     Transcribes an audio file or preprocessed numpy array using a locally installed
@@ -204,10 +246,14 @@ def transcribe_audio_whisper(
                 pass
 
         # 3. Determine device and compute type
+        if cancel_event is not None and cancel_event.is_set():
+            return ([], lang_code or "vi") if return_info else []
+
         device, compute_type = get_optimal_device_and_compute_type()
         cpu_threads = min(8, os.cpu_count() or 1)
         print(f"[SPEECH] Loading {model_id} on {device} ({compute_type}, threads={cpu_threads})...")
 
+        active_device = device
         try:
             model = WhisperModel(
                 model_dir,
@@ -218,6 +264,7 @@ def transcribe_audio_whisper(
         except Exception as dev_err:
             if device != "cpu":
                 print(f"[WARN] GPU initialization failed ({dev_err}), falling back to CPU int8")
+                active_device = "cpu"
                 model = WhisperModel(
                     model_dir,
                     device="cpu",
@@ -226,6 +273,7 @@ def transcribe_audio_whisper(
                 )
             else:
                 raise dev_err
+        print(f"[SPEECH] Model loaded on {active_device}. Preparing transcription...")
 
         # 4. Anti-hallucination transcription parameters with safe ONNX VAD check
         can_use_vad = True
@@ -262,40 +310,41 @@ def transcribe_audio_whisper(
                     "This is a standard English transcript with proper capitalization and punctuation."
                 )
 
+        if cancel_event is not None and cancel_event.is_set():
+            return ([], lang_code or "vi") if return_info else []
+
+        print(f"[SPEECH] Starting transcribe (vad_filter={transcribe_kwargs.get('vad_filter', False)}, lang={lang_code or 'auto'})...")
         results: List[Tuple[float, str]] = []
-        last_text = ""
+        info = None
 
         try:
-            segments, info = model.transcribe(audio_data, **transcribe_kwargs)
-            for seg in segments:
-                text = seg.text.strip()
-                if text and text != last_text:
-                    results.append((seg.start, text))
-                    last_text = text
-                if on_progress and total_duration > 0:
-                    try:
-                        on_progress(min(seg.end, total_duration), total_duration)
-                    except Exception:
-                        pass
+            results, info = _run_whisper_segments(
+                model, audio_data, transcribe_kwargs, total_duration, on_progress, cancel_event
+            )
         except Exception as trans_err:
-            # Fallback: if transcription failed with VAD filter, retry once without VAD filter
-            if transcribe_kwargs.get("vad_filter"):
+            # Fallback 1: if CUDA runtime failed during transcribe (e.g. missing cuDNN/cuBLAS), retry on CPU int8
+            if active_device != "cpu":
+                print(f"[WARN] CUDA transcription failed ({trans_err}), falling back to CPU int8...")
+                del model
+                gc.collect()
+                active_device = "cpu"
+                model = WhisperModel(
+                    model_dir,
+                    device="cpu",
+                    compute_type="int8",
+                    cpu_threads=cpu_threads,
+                )
+                results, info = _run_whisper_segments(
+                    model, audio_data, transcribe_kwargs, total_duration, on_progress, cancel_event
+                )
+            # Fallback 2: if transcription failed with VAD filter, retry once without VAD filter
+            elif transcribe_kwargs.get("vad_filter"):
                 print(f"[WARN] VAD filter thất bại ({trans_err}), tự động chuyển sang chế độ không dùng VAD...")
                 transcribe_kwargs["vad_filter"] = False
                 transcribe_kwargs.pop("vad_parameters", None)
-                segments, info = model.transcribe(audio_data, **transcribe_kwargs)
-                results = []
-                last_text = ""
-                for seg in segments:
-                    text = seg.text.strip()
-                    if text and text != last_text:
-                        results.append((seg.start, text))
-                        last_text = text
-                    if on_progress and total_duration > 0:
-                        try:
-                            on_progress(min(seg.end, total_duration), total_duration)
-                        except Exception:
-                            pass
+                results, info = _run_whisper_segments(
+                    model, audio_data, transcribe_kwargs, total_duration, on_progress, cancel_event
+                )
             else:
                 raise trans_err
 
@@ -323,6 +372,7 @@ def transcribe_file(
     include_timestamps: bool = True,
     on_progress: Optional[Callable[[float, float], None]] = None,
     status_callback: Optional[Callable[[str], None]] = None,
+    cancel_event: Optional[object] = None,
 ) -> Tuple[bool, str, Optional[str]]:
     """
     High-level API: Transcribes any local audio or video file and produces
@@ -355,6 +405,7 @@ def transcribe_file(
             status_callback=status_callback,
             on_progress=on_progress,
             return_info=True,
+            cancel_event=cancel_event,
         )
 
         if not chunks:

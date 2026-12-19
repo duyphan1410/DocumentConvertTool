@@ -316,6 +316,7 @@ class TranscriptionJobManager:
                 job.stage_message = "Cancelling..."
                 job.cleanup_temp_files()
                 job.notify(self._main_loop)
+                self._notify_global(None)
                 return True
 
         return False

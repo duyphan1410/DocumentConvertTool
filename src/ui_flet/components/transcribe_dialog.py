@@ -282,6 +282,7 @@ def show_transcribe_dialog(
             include_timestamps=include_ts,
             on_progress=_on_progress,
             status_callback=_status_callback,
+            cancel_event=job.cancel_event,
         )
 
     def _on_start_click(e):

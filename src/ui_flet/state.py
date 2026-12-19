@@ -3,6 +3,7 @@ Centralized AppState and DocumentTabState Management for DocumentConvertTool Fle
 Implements Property Delegation Pattern for transparent multi-tab state management.
 """
 from dataclasses import dataclass, field
+from typing import Optional
 import os
 import time
 import uuid
@@ -34,6 +35,7 @@ class DocumentTabState:
     cursor_position: int = 0
     cached_preview_md: str = ""
     load_generation: int = 0
+    selected_pages: Optional[list[int]] = None
     created_at: float = field(default_factory=time.time)
 
     def __post_init__(self):
@@ -164,6 +166,24 @@ class AppState:
         for tab in self.tabs:
             if tab.in_path and os.path.normcase(os.path.normpath(tab.in_path)) == target_norm:
                 return tab
+        return None
+
+    def find_tab_by_path_and_pages(
+        self, path: str, pages: list[int] | None
+    ) -> DocumentTabState | None:
+        """
+        Finds open tab matching both file path and selected_pages.
+        Allows opening different page selections of the same PDF in separate tabs.
+        """
+        if not path or not path.strip():
+            return None
+        target_norm = os.path.normcase(os.path.normpath(path))
+        target_pages = list(pages) if pages is not None else None
+        for tab in self.tabs:
+            if tab.in_path and os.path.normcase(os.path.normpath(tab.in_path)) == target_norm:
+                tab_pages = list(tab.selected_pages) if tab.selected_pages is not None else None
+                if tab_pages == target_pages:
+                    return tab
         return None
 
     def get_tab_index(self, tab_id: str) -> int:

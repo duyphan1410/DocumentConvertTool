@@ -39,6 +39,21 @@ from src.ui_flet.state import AppState, DocumentTabState
 
 
 from src.ui_flet.views.preview_view import process_markdown_media, process_markdown_media_async
+from src.utils.pdf_pages import format_page_ranges
+
+PROTECTED_SOURCE_EXTENSIONS = {
+    ".pdf",
+    ".docx",
+    ".xlsx",
+    ".xls",
+    ".pptx",
+    ".csv",
+    ".html",
+    ".htm",
+    ".json",
+    ".yaml",
+    ".yml",
+}
 
 
 class FileController:
@@ -64,10 +79,16 @@ class FileController:
         if file_path:
             await self.open_file_by_path(file_path)
 
-    async def open_file_by_path(self, file_path: str, force_reload: bool = False):
+    async def open_file_by_path(
+        self,
+        file_path: str,
+        force_reload: bool = False,
+        pages: Optional[List[int]] = None,
+    ):
         """
         Loads document from file_path into the editor workspace.
         Handles multi-tab deduplication, creates new tabs or switches to existing ones.
+        Supports selective page loading via pages parameter.
         """
         ext = os.path.splitext(file_path)[1].lower()
         if ext in (
@@ -76,6 +97,11 @@ class FileController:
         ):
             self.trigger_media_transcribe(default_file_path=file_path)
             return
+
+        # print("[DEBUG] open_file_by_path pages:", pages, type(pages))
+        # if pages is None:
+        #     import traceback
+        #     traceback.print_stack(limit=12)
 
         if not os.path.isfile(file_path):
             self.footer_bar.set_status(t("welcome.recent_missing_file"), color=ft.Colors.RED_400)
@@ -86,21 +112,48 @@ class FileController:
             )
             return
 
-        # 1. Multi-Tab Deduplication Guard: If file is already open, switch to that tab
-        existing_tab = self.state.find_tab_by_path(file_path)
+        # 1. Multi-Tab Deduplication Guard (match both path and page selection so different page ranges open in new tabs)
+        existing_tab = (
+            self.state.find_tab_by_path_and_pages(file_path, pages)
+            if pages is not None
+            else self.state.find_tab_by_path(file_path)
+        )
+
+        # Lời gọi không chọn trang (reload, mở từ danh sách...) giữ phạm vi trang của tab đang mở
+        if pages is None and existing_tab is not None:
+            pages = existing_tab.selected_pages
+
         if existing_tab and not force_reload:
             HistoryService.get_instance().add_file(file_path, mode=existing_tab.current_mode)
-            if existing_tab.is_loading:
-                # If tab is already loading, switch to it so user sees progress if they are on another tab
+
+            new_selection = list(pages) if pages is not None else None
+            selection_changed = new_selection != existing_tab.selected_pages
+
+            curr_mode = self.ribbon_bar.mode_dropdown.value if (self.ribbon_bar and self.ribbon_bar.mode_dropdown) else ""
+            mode_changed = curr_mode in ("PDF -> MD", "PDF Scan -> MD") and existing_tab.current_mode != curr_mode
+            needs_reload = selection_changed or mode_changed or not existing_tab.full_content.strip()
+
+            # Tab đang load: chỉ chuyển sang tab, trừ khi người dùng chọn phạm vi trang khác
+            if existing_tab.is_loading and not selection_changed:
                 if self.state.active_tab_id != existing_tab.tab_id:
                     layout_controller = self.app_controls.get("layout_controller")
                     if layout_controller and hasattr(layout_controller, "handle_doc_tab_selected"):
                         layout_controller.handle_doc_tab_selected(existing_tab.tab_id)
                 return
-            # If the file is already open but currently has no content (e.g. previous load extracted nothing)
-            # or if the mode in Ribbon indicates a different PDF conversion engine, reload instead of doing nothing
-            curr_mode = self.ribbon_bar.mode_dropdown.value if (self.ribbon_bar and self.ribbon_bar.mode_dropdown) else ""
-            if not existing_tab.full_content.strip() or (curr_mode in ("PDF -> MD", "PDF Scan -> MD") and existing_tab.current_mode != curr_mode):
+            
+            if needs_reload and existing_tab.is_dirty:
+                show_message_dialog(
+                    self.page,
+                    f"Tab '{existing_tab.title}' có thay đổi chưa lưu. "
+                    "Hãy lưu hoặc đóng tab trước khi mở phạm vi trang khác.",
+                    dialog_type=DialogType.WARNING,
+                )
+                layout_controller = self.app_controls.get("layout_controller")
+                if layout_controller and hasattr(layout_controller, "handle_doc_tab_selected"):
+                    layout_controller.handle_doc_tab_selected(existing_tab.tab_id)
+                return
+
+            if needs_reload:
                 force_reload = True
             else:
                 layout_controller = self.app_controls.get("layout_controller")
@@ -116,6 +169,8 @@ class FileController:
             pass
 
         filename = os.path.basename(file_path)
+        page_label = format_page_ranges(pages) if pages else ""
+        tab_title = f"{filename} (p.{page_label})" if page_label else filename
         tab_bar = self.app_controls.get("workspace_tab_bar")
 
         # ── BƯỚC 1: CAPTURE previous_active_id VÀ XÁC ĐỊNH TARGET TAB ──
@@ -130,33 +185,37 @@ class FileController:
             and not curr_active_tab.is_dirty
             and not curr_active_tab.is_orphaned
         )
+        curr_pages = list(curr_active_tab.selected_pages) if (curr_active_tab and curr_active_tab.selected_pages is not None) else None
+        req_pages = list(pages) if pages is not None else None
         can_reuse_existing = (
             curr_active_tab is not None
             and curr_active_tab.in_path == file_path
+            and curr_pages == req_pages
         )
 
         if can_reuse_blank or can_reuse_existing:
             target_tab = curr_active_tab
             target_tab.in_path = file_path
-            target_tab.title = filename
+            target_tab.title = tab_title
             target_tab.is_loading = True
             is_new_placeholder = False
         elif existing_tab:
             target_tab = existing_tab
             target_tab.in_path = file_path
-            target_tab.title = filename
+            target_tab.title = tab_title
             target_tab.is_loading = True
             is_new_placeholder = False
         else:
             target_tab = self.state.create_tab(
                 in_path=file_path,
-                title=filename,
+                title=tab_title,
                 activate=True,
             )
             target_tab.is_loading = True
             is_new_placeholder = True
 
         self.state.active_tab_id = target_tab.tab_id
+        target_tab.selected_pages = pages
 
         # Atomic generation token: increment on Main UI thread and capture into closure
         target_tab.load_generation += 1
@@ -232,9 +291,10 @@ class FileController:
                                 last_preview_update[0] = now
                                 preview_text = partial_text
                                 if cur < total:
+                                    step_label = f"phần {cur + 1}/{total}" if pages is not None else f"trang {cur + 1}/{total}"
                                     preview_text += (
                                         f"\n\n---\n\n"
-                                        f"> ⏳ *Đang nạp tiếp trang {cur + 1}/{total}... ({pct}%)*"
+                                        f"> ⏳ *Đang nạp tiếp {step_label}... ({pct}%)*"
                                     )
                                 self.preview.set_content(
                                     preview_text,
@@ -254,12 +314,18 @@ class FileController:
 
                 return True
 
+            load_kwargs = {
+                "session_id": target_tab.media_session_id,
+                "module_name": req_module,
+                "progress_callback": on_load_progress,
+            }
+            if pages is not None:
+                load_kwargs["pages"] = pages
+
             res = await asyncio.to_thread(
                 load_document,
                 file_path,
-                session_id=target_tab.media_session_id,
-                module_name=req_module,
-                progress_callback=on_load_progress,
+                **load_kwargs,
             )
 
             # Stale guard: if user switched mode or opened another file while this was loading, discard results
@@ -324,15 +390,16 @@ class FileController:
             mode = self.ribbon_bar.mode_dropdown.value
             out_ext = MODES.get(mode, {}).get("out_ext", ".md")
             base, _ = os.path.splitext(actual_path)
-            out_path = f"{base}{out_ext}"
+            out_path = f"{base}_p{page_label}{out_ext}" if page_label else f"{base}{out_ext}"
 
             # Cập nhật Data Model
             target_tab.in_path = actual_path
             target_tab.out_path = out_path
-            target_tab.title = filename
+            target_tab.title = tab_title
             target_tab.current_mode = mode
             target_tab.full_content = content
             target_tab.saved_content = content
+            target_tab.selected_pages = pages
             target_tab.is_dirty = False
             target_tab.is_orphaned = False
             target_tab.undo_stack.clear()
@@ -683,23 +750,65 @@ class FileController:
         """Asynchronously triggers Save As dialog for Markdown content."""
         asyncio.create_task(self.async_save_markdown())
 
-    def handle_save_shortcut(self, e=None):
+    def _validate_save_target(self, target_path: str, source_in_path: str = "") -> Optional[str]:
+        """
+        Hard guard preventing editor saves from overwriting source documents (PDF, DOCX, XLSX, etc.)
+        or writing to any non-.md destination. Returns an error message if unsafe, or None if valid.
+        """
+        if not target_path or not target_path.strip():
+            return "Đường dẫn lưu không hợp lệ."
+
+        ext = os.path.splitext(target_path)[1].lower()
+        if ext in PROTECTED_SOURCE_EXTENSIONS or ext != ".md":
+            return (
+                f"Từ chối ghi đè lên tệp nguồn hoặc định dạng không phải Markdown ({ext or 'không có đuôi'}): "
+                f"{os.path.basename(target_path)}"
+            )
+
+        if source_in_path and source_in_path.strip():
+            norm_target = os.path.normcase(os.path.normpath(os.path.abspath(target_path)))
+            norm_source = os.path.normcase(os.path.normpath(os.path.abspath(source_in_path)))
+            source_ext = os.path.splitext(source_in_path)[1].lower()
+            if norm_target == norm_source and source_ext != ".md":
+                return f"Không được phép ghi đè trực tiếp lên tệp nguồn gốc: {os.path.basename(source_in_path)}"
+
+        return None
+
+    def handle_save_shortcut(self, e=None) -> bool:
         """
         Smart Save handler triggered by Ctrl+S:
-        - If active tab is linked to an existing file on disk: Direct Fast Save (overwrites in_path, clears dirty dot).
-        - If active tab is Untitled (in_path == ""): Prompts Save As dialog suggesting workspace_folder.
+        - If active tab is a .md file on disk: Direct Fast Save to in_path.
+        - If active tab is a source file (e.g. .pdf, .docx): Saves to out_path (.md) if valid,
+          never overwriting the original source file.
+        - Otherwise: Prompts Save As (.md) dialog.
         """
         active_tab = self.state.active_tab
         if not active_tab:
-            return
+            return False
 
         content = self.editor_view.get_text() if self.editor_view else ""
         active_tab.full_content = content
 
-        if active_tab.in_path and os.path.exists(os.path.dirname(active_tab.in_path)):
-            # Direct Fast Save
+        in_ext = os.path.splitext(active_tab.in_path)[1].lower() if active_tab.in_path else ""
+        out_ext = os.path.splitext(active_tab.out_path)[1].lower() if active_tab.out_path else ""
+
+        target_path = ""
+        if active_tab.in_path and in_ext == ".md" and os.path.exists(os.path.dirname(active_tab.in_path)):
+            target_path = active_tab.in_path
+        elif active_tab.out_path and out_ext == ".md" and os.path.exists(os.path.dirname(active_tab.out_path)):
+            target_path = active_tab.out_path
+
+        if target_path:
+            guard_err = self._validate_save_target(target_path, active_tab.in_path)
+            if guard_err:
+                logger.warning("Blocked unsafe Ctrl+S write to '%s': %s", target_path, guard_err)
+                self.footer_bar.set_status(guard_err, color=ft.Colors.RED_400)
+                show_message_dialog(self.page, guard_err, dialog_type=DialogType.ERROR)
+                return False
+
+            # Direct Fast Save to .md target
             try:
-                with open(active_tab.in_path, "w", encoding="utf-8") as f:
+                with open(target_path, "w", encoding="utf-8") as f:
                     f.write(content)
                 active_tab.saved_content = content
                 active_tab.is_dirty = False
@@ -708,28 +817,31 @@ class FileController:
                 if tab_bar and hasattr(tab_bar, "render_tabs"):
                     tab_bar.render_tabs(self.state.tabs, self.state.active_tab_id)
                 self.save_tab_session()
-                HistoryService.get_instance().add_file(active_tab.in_path, mode=active_tab.current_mode)
-                
+                HistoryService.get_instance().add_file(target_path, mode="MD -> Markdown")
+
                 # PKB Metadata Indexing on Save
-                self._sync_file_to_metadata_index(active_tab.in_path, content)
+                self._sync_file_to_metadata_index(target_path, content)
 
                 self.footer_bar.set_status(
-                    f"Đã lưu -> {os.path.basename(active_tab.in_path)}",
+                    f"Đã lưu -> {os.path.basename(target_path)}",
                     color=ft.Colors.GREEN_400,
                 )
                 try:
                     self.page.update()
                 except Exception:
                     pass
+                return True
             except Exception as ex:
                 self.footer_bar.set_status(f"Save error: {ex}", ft.Colors.RED_400)
                 try:
                     self.page.update()
                 except Exception:
                     pass
+                return False
         else:
-            # Untitled: Prompt Save File As Dialog
+            # Untitled or no valid .md target: Prompt Save File As Dialog
             asyncio.create_task(self.async_save_markdown())
+            return False
 
     async def async_save_markdown(self):
         """Directly prompts to save the current editor Markdown content to a .md file."""
@@ -741,7 +853,11 @@ class FileController:
 
         active_tab = self.state.active_tab
         init_file = "Untitled.md"
-        if active_tab and active_tab.title and active_tab.title not in ("Untitled", t("tab.untitled")):
+        if active_tab and active_tab.in_path:
+            base = os.path.splitext(os.path.basename(active_tab.in_path))[0]
+            page_label = format_page_ranges(active_tab.selected_pages) if active_tab.selected_pages else ""
+            init_file = f"{base}_p{page_label}.md" if page_label else f"{base}.md"
+        elif active_tab and active_tab.title and active_tab.title not in ("Untitled", t("tab.untitled")):
             base = os.path.splitext(active_tab.title)[0]
             init_file = f"{base}.md"
         elif self.state.in_path:
@@ -766,12 +882,20 @@ class FileController:
             picker=self.file_picker_out,
         )
         if file_path:
+            guard_err = self._validate_save_target(file_path, active_tab.in_path if active_tab else "")
+            if guard_err:
+                logger.warning("Blocked unsafe Save As write to '%s': %s", file_path, guard_err)
+                self.footer_bar.set_status(guard_err, color=ft.Colors.RED_400)
+                show_message_dialog(self.page, guard_err, dialog_type=DialogType.ERROR)
+                return False
+
             try:
                 with open(file_path, "w", encoding="utf-8") as f:
                     f.write(content)
 
                 if active_tab:
                     active_tab.in_path = file_path
+                    active_tab.out_path = file_path
                     active_tab.title = os.path.basename(file_path)
                     active_tab.saved_content = content
                     active_tab.is_dirty = False
@@ -831,6 +955,7 @@ class FileController:
                         "is_orphaned": tab.is_orphaned,
                         "media_session_id": tab.media_session_id,
                         "last_converted_path": getattr(tab, "last_converted_path", "") or "",
+                        "selected_pages": getattr(tab, "selected_pages", None),
                     }
                     for tab in self.state.tabs
                 ],
@@ -1047,7 +1172,7 @@ class FileController:
                         try:
                             sid = item.get("media_session_id", f"session_{tid}")
                             req_mod = "PDF Scan" if item.get("mode") == "PDF Scan -> MD" else None
-                            res = load_document(item["in_path"], session_id=sid, module_name=req_mod)
+                            res = load_document(item["in_path"], session_id=sid, module_name=req_mod, pages=item.get("selected_pages"))
                             if res.success and not res.content.startswith("<MagicMock"):
                                 content = res.content
                         except Exception:
@@ -1064,6 +1189,7 @@ class FileController:
                         is_orphaned=item.get("is_orphaned", False),
                         media_session_id=item.get("media_session_id", f"session_{tid}"),
                         last_converted_path=item.get("last_converted_path", ""),
+                        selected_pages=item.get("selected_pages", None),
                     )
                     tabs.append(tab)
             except Exception as e:
@@ -1151,6 +1277,7 @@ class FileController:
                 "timestamp": timestamp,
                 "is_dirty": target_tab.is_dirty,
                 "is_orphaned": target_tab.is_orphaned,
+                "selected_pages": getattr(target_tab, "selected_pages", None),
             }
             with open(meta_path, "w", encoding="utf-8") as meta_f:
                 json.dump(meta_data, meta_f, indent=2, ensure_ascii=False)

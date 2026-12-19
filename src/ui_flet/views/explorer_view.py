@@ -1323,6 +1323,7 @@ class ExplorerView(ft.Container):
         _update_items(self.tree_list.controls)
 
     def _handle_file_click(self, file_path: str):
+        print("[DEBUG] _handle_file_click:", file_path, "callback:", self._on_file_click)
         self.set_active_file(file_path)
         if self._on_file_click:
             self._on_file_click(file_path)

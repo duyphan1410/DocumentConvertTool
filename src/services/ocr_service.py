@@ -8,6 +8,8 @@ import sys
 import shutil
 import string
 import logging
+import re
+import pytesseract
 from typing import Optional, List, Dict, Tuple, Any
 from PIL import Image
 
@@ -291,7 +293,6 @@ class OCRService:
         Returns dict containing ['level', 'page_num', 'block_num', 'par_num',
         'line_num', 'word_num', 'left', 'top', 'width', 'height', 'conf', 'text'].
         """
-        import pytesseract
         cls.configure_environment()
 
         tessdata_dir = cls.get_tessdata_dir()
@@ -338,6 +339,23 @@ class OCRService:
         except Exception:
             return pytesseract.image_to_string(image, lang=lang, config=config)
 
+    @staticmethod
+    def _is_noise_token(txt: str, conf: float, height: int, median_h: int) -> bool:
+        # Miễn trừ số trang và số La Mã (kể cả có dấu chấm)
+        if re.fullmatch(r"[IVXLCDMivxlcdm]{1,5}\.?|\d{1,3}\.?", txt):
+            return False
+        if not any(ch.isalnum() for ch in txt):
+            return True
+        if len(txt) >= 5:
+            letters = sum(ch.isalpha() for ch in txt)    
+            if letters / len(txt) < 0.5:
+                return True
+        if conf < 40 and len(txt) <= 3:
+            return True
+        if len(txt) >= 6 and median_h > 0 and (height < 0.5 * median_h or height > 2.0 * median_h):
+            return True
+        return False
+
     @classmethod
     def reconstruct_layout_from_data(
         cls,
@@ -351,6 +369,17 @@ class OCRService:
         if not ocr_data or "text" not in ocr_data:
             return []
 
+        # Chiều cao trung vị của các token có chữ, làm mốc cho lọc noise
+        heights = [
+            int(ocr_data["height"][i])
+            for i, t in enumerate(ocr_data["text"])
+            if len(str(t).strip()) >= 2
+            and str(ocr_data["conf"][i]).lstrip("-").isdigit()
+            and int(ocr_data["conf"][i]) >= 80
+        ]
+        heights.sort()
+        median_h = heights[len(heights) // 2] if heights else 0
+
         # Group words by (block_num, par_num, line_num)
         lines_dict: Dict[Tuple[int, int, int], List[str]] = {}
         n_tokens = len(ocr_data["text"])
@@ -361,9 +390,15 @@ class OCRService:
                 continue
 
             conf = int(ocr_data["conf"][i]) if "conf" in ocr_data and str(ocr_data["conf"][i]).lstrip("-").isdigit() else 0
+            height = int(ocr_data["height"][i]) if "height" in ocr_data else 0
+
+            # Lọc token rác (ký tự lặp, chiều cao bất thường, conf thấp dạng ngắn)
+            if cls._is_noise_token(raw_text, conf, height, median_h):
+                logger.debug("[PDFScan] bỏ token noise: %r (conf=%d, h=%d)", raw_text, conf, height)
+                continue
+
             # Filter noise tokens with very low confidence (< min_confidence) unless long text
             # CRITICAL: Structural tokens (e.g. "1.", "a)", "đ)", "2.") must NOT be dropped even with low confidence
-            import re
             is_structural = bool(re.match(r"^(?:[a-z0-9đ]{1,2}[)._:]|[IVXLCDM]{1,4}[)._:]|\d{1,2}\.?)$", raw_text, re.IGNORECASE))
             if conf < min_confidence and len(raw_text) <= 2 and not is_structural:
                 continue
@@ -397,3 +432,81 @@ class OCRService:
             last_par = p
 
         return lines_out
+
+    @classmethod
+    def reconstruct_toc_lines(cls, ocr_data: Dict[str, List[Any]], min_conf: float = 40) -> List[str]:
+        """
+        Ghép dòng cho trang mục lục.
+        - Bỏ token không có chữ/số (chấm, gạch, ký tự rác của dot-leader).
+        - Bỏ token conf thấp.
+        - Số trang = token số ở cực phải dòng; phần còn lại là tiêu đề.
+        """
+        if not ocr_data or "text" not in ocr_data:
+            return []
+
+        rows: Dict[Tuple[int, int, int], List[Tuple[int, str]]] = {}
+        for i, raw in enumerate(ocr_data["text"]):
+            txt = str(raw).strip()
+            if not txt or not any(ch.isalnum() for ch in txt):
+                continue
+            try:
+                conf = float(ocr_data["conf"][i])
+            except (TypeError, ValueError):
+                conf = 0.0
+            if conf < min_conf:
+                continue
+            key = (ocr_data["block_num"][i], ocr_data["par_num"][i], ocr_data["line_num"][i])
+            rows.setdefault(key, []).append((int(ocr_data["left"][i]), txt))
+
+        lines_out: List[str] = []
+        for key in sorted(rows):
+            words = [w for _, w in sorted(rows[key])]
+            # Bỏ token rác 1 ký tự đứng cuối (vd "I", "Ổ")
+            while words and len(words[-1]) == 1 and not words[-1].isdigit():
+                words.pop()
+            page_no = ""
+            if words and re.fullmatch(r"\d{1,3}", words[-1]):
+                page_no = words.pop()
+            title = re.sub(r"\s+", " ", " ".join(words)).strip()
+            if not title:
+                continue
+            if page_no:
+                lines_out.append(f"{title} {'.' * 8} {page_no}")
+            else:
+                lines_out.append(title)
+        return lines_out
+
+    @classmethod
+    def reconstruct_toc_by_position(cls, ocr_data, img_width: int, min_conf: float = 40, line_tol: int = 40) -> List[str]:
+        """Ghép dòng mục lục theo tọa độ: chữ từ trái sang, số trang ở vùng phải."""
+        toks = []
+        for i, raw in enumerate(ocr_data["text"]):
+            txt = str(raw).strip()
+            if not txt:
+                continue
+            try:
+                conf = float(ocr_data["conf"][i])
+            except (TypeError, ValueError):
+                conf = 0.0
+            if conf < min_conf:
+                continue
+            toks.append({"text": txt, "left": int(ocr_data["left"][i]), "top": int(ocr_data["top"][i])})
+
+
+        pages = [t for t in toks if re.fullmatch(r"\d{1,3}", t["text"]) and t["left"] > 0.5 * img_width]
+        page_ids = {id(p) for p in pages}
+        titles = sorted((t for t in toks if id(t) not in page_ids), key=lambda t: (t["top"], t["left"]))
+
+        rows: List[Dict[str, Any]] = []
+        for t in titles:
+            if rows and abs(rows[-1]["top"] - t["top"]) <= line_tol:
+                rows[-1]["words"].append(t)
+            else:
+                rows.append({"top": t["top"], "words": [t]})
+
+        out: List[str] = []
+        for r in rows:
+            title = " ".join(w["text"] for w in sorted(r["words"], key=lambda w: w["left"]))
+            page = next((p["text"] for p in pages if abs(p["top"] - r["top"]) <= line_tol), "")
+            out.append(f"{title} {'.' * 8} {page}" if page else title)
+        return out

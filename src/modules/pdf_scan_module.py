@@ -9,6 +9,9 @@ import io
 import re
 import sys
 import logging
+import numpy as np
+import cv2
+from PIL import Image
 from typing import List, Optional, Callable, Dict, Any
 
 from src.core.base_module import BaseDocumentModule
@@ -23,6 +26,13 @@ class PDFScanModule(BaseDocumentModule):
     """
     Dedicated OCR-based document converter for scanned PDFs and image-only legal documents.
     """
+    ROMAN_VALUES = {"I": 1, "II": 2, "III": 3, "IV": 4, "V": 5, "VI": 6,
+                    "VII": 7, "VIII": 8, "IX": 9, "X": 10}
+
+    @classmethod
+    def _to_roman(cls, n: int) -> str:
+        return {v: k for k, v in cls.ROMAN_VALUES.items()}.get(n, str(n))
+
 
     @property
     def name(self) -> str:
@@ -46,7 +56,11 @@ class PDFScanModule(BaseDocumentModule):
     def _normalize_roman_numeral(roman_str: str) -> str:
         """Normalizes common OCR artifacts in Roman numerals (e.g. 'Ï', 'l', '|' -> 'I')."""
         cleaned = roman_str.replace("Ï", "I").replace("ï", "I").replace("l", "I").replace("|", "I")
-        return cleaned.strip().upper()
+        cleaned = re.sub(r"I{4,}", "III", cleaned)
+        cleaned = cleaned.strip().upper()
+        if cleaned == "H":
+            cleaned = "III"
+        return cleaned
 
     @classmethod
     def parse_legal_structure(cls, raw_pages_lines: List[List[str]]) -> str:
@@ -120,10 +134,10 @@ class PDFScanModule(BaseDocumentModule):
         n_lines = len(flat_lines)
 
         # Regex patterns
-        re_chuong = re.compile(r"^(?:#{1,4}\s*)?(?:Chương|CHƯƠNG)\s+([IVXLCDM\dÏl|]+)\.?:?\s*(.*)$", re.IGNORECASE)
-        re_muc = re.compile(r"^(?:#{1,4}\s*)?(?:Mục|MỤC)\s+([IVXLCDM\d]+)\.?:?\s*(.*)$", re.IGNORECASE)
-        re_dieu = re.compile(r"^(?:#{1,4}\s*)?(?:Điều|ĐIỀU)\s+(\d+)\.?\s*(.*)$", re.IGNORECASE)
-        re_khoan = re.compile(r"^(?:[a-zA-Z~¬_•·\s]{1,3})?(\d{1,2}|§)[._]\s+(.*)$")
+        re_chuong = re.compile(r"^(?:#{1,4}\s*)?(?:Chương|CHƯƠNG)\s+([IVXLCDMHÏl|\d]+)\.?:?\s*(.*)$", re.IGNORECASE)
+        re_muc = re.compile(r"^(?:#{1,4}\s*)?(?:M[ụuủ]+c|MỤC)\s*\]?\s*([IVXLCDM\d]+)\.?:?\s*(.*)$", re.IGNORECASE)
+        re_dieu = re.compile(r"^(?:#{1,4}\s*)?(?:Đ\S{1,3}u)\s+(\d+)\.?\s*(.*)$", re.IGNORECASE)
+        re_khoan = re.compile(r"^[\-_~¬•·\s]{0,3}(\d{1,2}|§)[._,\]]\s+(.*)$")
         re_khoan_corrupt = re.compile(r"^[_\-¬—~*•·|/\\§]{1,3}\s*[a-zA-Z0-9à-ỹ]{0,3}[._:]\s+([A-ZÀ-Ỹ“\"'].*)$")
         re_diem = re.compile(r"^([a-zđà-ỹ])\)\s+(.*)$")
         re_date = re.compile(r"^\d{1,2}[./]\s*\d{1,2}[./]\s*\d{2,4}")
@@ -131,9 +145,14 @@ class PDFScanModule(BaseDocumentModule):
 
         sig_metadata: List[str] = []
         last_khoan_num = 0
+        last_chuong_num = 0
 
         while i < n_lines:
             line = flat_lines[i].strip()
+            line = re.sub(r"\s*[.\-+*=_·•~¬:]{3,}\s*(\d{1,3})?\s*$", lambda m: f" {m.group(1)}" if m.group(1) else "", line).strip()
+            if line and not re.search(r"[A-Za-zÀ-ỹ]", line):
+                i += 1
+                continue
             if not line:
                 if md_output and md_output[-1] != "":
                     md_output.append("")
@@ -173,6 +192,15 @@ class PDFScanModule(BaseDocumentModule):
                 md_output.append(f"| **{so_luat or 'Luật số: 09/2017/QH14'}** | **{tieu_ngu}** |\n")
                 i += (skip_count + 1)
                 continue
+    
+            # Tiêu đề trang mục lục (tránh bị re_muc bắt nhầm "LỤC" thành số mục)
+            if re.fullmatch(r"M\S{0,2}C\s+L\S{0,2}C", line.upper()):
+                if md_output and md_output[-1] != "":
+                    md_output.append("")
+                md_output.append("## MỤC LỤC")
+                md_output.append("")
+                i += 1
+                continue
 
             # Chapter (Chương)
             m_chuong = re_chuong.match(line)
@@ -180,6 +208,12 @@ class PDFScanModule(BaseDocumentModule):
                 in_article = False
                 last_khoan_num = 0
                 ch_num = cls._normalize_roman_numeral(m_chuong.group(1))
+                ch_val = cls.ROMAN_VALUES.get(ch_num, 0)
+                if ch_val and ch_val <= last_chuong_num:
+                    ch_val = last_chuong_num + 1
+                    ch_num = cls._to_roman(ch_val)
+                if ch_val:
+                    last_chuong_num = ch_val
                 ch_title = m_chuong.group(2).strip()
 
                 # If chapter title is on the next line (often in ALL CAPS)
@@ -241,7 +275,6 @@ class PDFScanModule(BaseDocumentModule):
                 i += 1
                 continue
 
-            # Clause (Khoản) - Only recognized within an active Article
             m_khoan = re_khoan.match(line)
             if in_article and m_khoan and not re_date.match(line):
                 raw_num = m_khoan.group(1)
@@ -249,26 +282,11 @@ class PDFScanModule(BaseDocumentModule):
                 khoan_content = m_khoan.group(2).strip()
                 if khoan_num.isdigit():
                     num_val = int(khoan_num)
-                    # Repair OCR digit misread (e.g. 7 read as 1 when previous clause was >= 2)
                     if last_khoan_num >= 2 and num_val <= last_khoan_num:
-                        num_val = last_khoan_num + 1
+                        logger.debug("[PDFScan] số khoản không tăng: %d sau %d, giữ nguyên", num_val, last_khoan_num)
                     last_khoan_num = num_val
-                    khoan_num = str(num_val)
 
                 md_output.append(f"**{khoan_num}.** {khoan_content}")
-                md_output.append("")
-                i += 1
-                continue
-
-            # Fallback for OCR-corrupted Clause numbers (e.g. "_ lỗ. Môi trường du lịch...")
-            # State-machine inference: uses sequential numbering when in an active Article
-            m_corrupt = re_khoan_corrupt.match(line)
-            if in_article and last_khoan_num > 0 and m_corrupt and not re_date.match(line):
-                inferred_num = last_khoan_num + 1
-                last_khoan_num = inferred_num
-                inferred_content = m_corrupt.group(1).strip()
-
-                md_output.append(f"**{inferred_num}.** {inferred_content}")
                 md_output.append("")
                 i += 1
                 continue
@@ -283,6 +301,8 @@ class PDFScanModule(BaseDocumentModule):
                 continue
 
             # Regular paragraph or national header
+            if in_article and re_khoan_corrupt.match(line):
+                logger.debug("[PDFScan] nghi ngờ khoản bị OCR lỗi, giữ nguyên: %r", line)
             md_output.append(line)
 
             i += 1
@@ -297,6 +317,14 @@ class PDFScanModule(BaseDocumentModule):
     # =========================================================================
     # CORE CONVERSION PIPELINE
     # =========================================================================
+    @staticmethod
+    def preprocess_for_ocr(img):
+        """Khử nền và bóng mực thấm từ mặt sau bằng median blur + Otsu."""
+        arr = np.array(img.convert("L"))
+        arr = cv2.medianBlur(arr, 3)
+        arr = cv2.convertScaleAbs(arr, alpha=1.3, beta=-30)
+        _, binary = cv2.threshold(arr, 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU)
+        return Image.fromarray(binary)
 
     def load_to_markdown(
         self,
@@ -306,7 +334,7 @@ class PDFScanModule(BaseDocumentModule):
     ) -> str:
         """
         Executes 3-step pipeline:
-        1. Rasterize PDF to 300 DPI images via PyMuPDF.
+        1. Rasterize PDF to 400 DPI images via PyMuPDF.
         2. Tesseract OCR with Vietnamese language pack.
         3. Parse legal hierarchy and stitch document pages into clean Markdown.
         Supports selective page extraction via pages parameter.
@@ -373,13 +401,17 @@ class PDFScanModule(BaseDocumentModule):
                 if res is False:
                     break
 
-            # Step 1: Rasterize to 300 DPI
+            # Step 1: Rasterize to 400 DPI
             page = doc[page_idx]
-            pix = page.get_pixmap(dpi=300)
-            img = Image.open(io.BytesIO(pix.tobytes("png")))
+            pix = page.get_pixmap(dpi=400)
+            img = Image.open(io.BytesIO(pix.tobytes("png"))).convert("L")
+            img = self.preprocess_for_ocr(img)
 
-            # Step 2: OCR with layout preservation
-            ocr_data = OCRService.ocr_image_to_data(img, lang="vie")
+            # Step 2: OCR with layout preservation (PSM 6: khối văn bản đồng nhất)
+            ocr_data = OCRService.ocr_image_to_data(img, lang="vie", config="--psm 11")
+            # for t, c, h, tp, ln in zip(ocr_data["text"], ocr_data["conf"], ocr_data["height"], ocr_data["top"], ocr_data["line_num"]):
+            #     if str(t).strip():
+            #         print(repr(t), "conf=", c, "h=", h, "top=", tp, "line=", ln)
             lines = OCRService.reconstruct_layout_from_data(ocr_data)
             raw_pages_lines.append(lines)
 
@@ -409,7 +441,7 @@ class PDFScanModule(BaseDocumentModule):
         # 4. Step 3: Parse Legal Structure & Stitch
         markdown_result = self.parse_legal_structure(raw_pages_lines)
         return markdown_result
-
+    
     def save_from_markdown(self, markdown_content: str, out_path: str) -> str:
         """Exporting back to PDF Scan is not supported (use standard PDFModule for export)."""
         raise NotImplementedError("Tính năng xuất ngược sang Scanned PDF không được hỗ trợ. Hãy sử dụng chế độ MD -> PDF.")

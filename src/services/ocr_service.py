@@ -373,7 +373,8 @@ class OCRService:
         heights = [
             int(ocr_data["height"][i])
             for i, t in enumerate(ocr_data["text"])
-            if len(str(t).strip()) >= 2
+            if "height" in ocr_data
+            and len(str(t).strip()) >= 2
             and str(ocr_data["conf"][i]).lstrip("-").isdigit()
             and int(ocr_data["conf"][i]) >= 80
         ]

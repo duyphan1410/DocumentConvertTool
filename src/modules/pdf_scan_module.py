@@ -149,7 +149,7 @@ class PDFScanModule(BaseDocumentModule):
 
         while i < n_lines:
             line = flat_lines[i].strip()
-            line = re.sub(r"\s*[.\-+*=_·•~¬:]{3,}\s*(\d{1,3})?\s*$", lambda m: f" {m.group(1)}" if m.group(1) else "", line).strip()
+            line = re.sub(r"\s*[.\-+*=_·•~¬]{4,}\s*(\d{1,3})?\s*$", lambda m: f" {m.group(1)}" if m.group(1) else "", line).strip()
             if line and not re.search(r"[A-Za-zÀ-ỹ]", line):
                 i += 1
                 continue

@@ -76,6 +76,7 @@ class AppState:
     sidebar_position: str = "left"
     editor_ratio: float = 0.5
     workspace_folder: str = ""
+    expanded_explorer_paths: list[str] = field(default_factory=list)
     active_activity_tab: str = "explorer"
 
     # Window State & Geometry

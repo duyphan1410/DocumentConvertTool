@@ -771,7 +771,11 @@ class DocumentConvertApp:
         if folder_path and os.path.isdir(folder_path):
             from src.services.history_service import HistoryService
             self.state.workspace_folder = folder_path
-            self.explorer_view.load_workspace(folder_path, active_file=self.state.in_path)
+            self.explorer_view.load_workspace(
+                folder_path,
+                active_file=self.state.in_path,
+                expanded_paths=set(getattr(self.state, "expanded_explorer_paths", [])),
+            )
             HistoryService.get_instance().add_folder(folder_path)
             settings_store.save_settings(self.state)
             self._show_editor_view(auto_select_edit=False)

@@ -51,6 +51,18 @@ class LayoutController:
             _sync_geometry()
             self._safe_save_settings()
             try:
+                file_controller = self.app_controls.get("file_controller")
+                explorer_view = self.app_controls.get("explorer_view")
+                if file_controller:
+                    exp_paths = (
+                        explorer_view.get_expanded_paths_if_not_filtered()
+                        if explorer_view and hasattr(explorer_view, "get_expanded_paths_if_not_filtered")
+                        else None
+                    )
+                    file_controller.save_tab_session(expanded_paths=exp_paths)
+            except Exception:
+                pass
+            try:
                 from src.services.youtube_player import YouTubePlayerManager
                 YouTubePlayerManager.get_instance().close()
             except Exception:
@@ -612,7 +624,12 @@ class LayoutController:
         # 10. Persist Tab Session Manifest
         if file_controller:
             import threading
-            threading.Thread(target=file_controller.save_tab_session, daemon=True).start()
+            exp_paths = (
+                explorer_view.get_expanded_paths_if_not_filtered()
+                if explorer_view and hasattr(explorer_view, "get_expanded_paths_if_not_filtered")
+                else None
+            )
+            threading.Thread(target=file_controller.save_tab_session, args=(exp_paths,), daemon=True).start()
 
         # 11. Hydrate FooterBar (Per-Tab conversion result & status)
         footer_bar = self.app_controls.get("footer_bar")

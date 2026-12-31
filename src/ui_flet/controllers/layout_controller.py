@@ -508,7 +508,11 @@ class LayoutController:
         if ribbon_bar:
             ext = os.path.splitext(incoming_tab.in_path)[1].lower() if incoming_tab.in_path else ""
             def_mode = getattr(self.state, "default_mode", "")
-            ribbon_bar.update_mode_options(ext, preferred_mode=incoming_tab.current_mode or def_mode)
+            self.state.is_switching_tab = True
+            try:
+                ribbon_bar.update_mode_options(ext, preferred_mode=incoming_tab.current_mode or def_mode)
+            finally:
+                self.state.is_switching_tab = False
 
         # 6. Hydrate Preview
         if preview:

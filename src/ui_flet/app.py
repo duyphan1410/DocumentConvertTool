@@ -692,9 +692,10 @@ class DocumentConvertApp:
 
         cur_text = self.editor_view.get_text() if hasattr(self, "editor_view") else ""
         if cur_text and hasattr(self.preview, "set_content"):
-            base_dir = os.path.dirname(self.state.in_path) if self.state.in_path else None
-            sid = active_tab.media_session_id if active_tab else None
-            self.preview.set_content(cur_text, base_dir=base_dir, session_id=sid)
+            if not getattr(self.state, "is_switching_tab", False):
+                base_dir = os.path.dirname(self.state.in_path) if self.state.in_path else None
+                sid = active_tab.media_session_id if active_tab else None
+                self.preview.set_content(cur_text, base_dir=base_dir, session_id=sid)
 
         # Trigger dynamic reload ONLY when user explicitly switches between PDF -> MD and PDF Scan -> MD on a loaded tab
         is_tab_loading = bool(active_tab and active_tab.is_loading)

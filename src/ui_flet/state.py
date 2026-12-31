@@ -56,6 +56,7 @@ class AppState:
     current_palette: str = "Deep Ocean"
     current_theme_mode: str = "System"
     is_processing: bool = False
+    is_switching_tab: bool = False
     status_text: str = "Ready"
     status_color: str | None = None
 

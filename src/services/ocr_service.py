@@ -344,6 +344,9 @@ class OCRService:
         # Miễn trừ số trang và số La Mã (kể cả có dấu chấm)
         if re.fullmatch(r"[IVXLCDMivxlcdm]{1,5}\.?|\d{1,3}\.?", txt):
             return False
+        # Token cấu trúc (1., a), đ)) không bị coi là noise theo confidence
+        if re.fullmatch(r"[a-zđ]{1,2}[)._:]", txt, re.IGNORECASE):
+            return False
         if not any(ch.isalnum() for ch in txt):
             return True
         if len(txt) >= 5:
@@ -373,7 +376,8 @@ class OCRService:
         heights = [
             int(ocr_data["height"][i])
             for i, t in enumerate(ocr_data["text"])
-            if len(str(t).strip()) >= 2
+            if "height" in ocr_data
+            and len(str(t).strip()) >= 2
             and str(ocr_data["conf"][i]).lstrip("-").isdigit()
             and int(ocr_data["conf"][i]) >= 80
         ]

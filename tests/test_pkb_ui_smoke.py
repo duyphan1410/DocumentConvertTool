@@ -52,11 +52,16 @@ class TestPKBUISmoke(unittest.TestCase):
 
     def test_explorer_tag_filter_visibility_lifecycle(self):
         """Verifies tag filter label and dropdown visibility on init, load, and close workspace."""
+        import os
         import tempfile
         import shutil
         from src.ui_flet.views.explorer_view import ExplorerView
 
         tmp_dir = tempfile.mkdtemp()
+        old_db_env = os.environ.get("DOCCONVERT_INDEX_PATH")
+        old_instance = MetadataIndex._instance
+        os.environ["DOCCONVERT_INDEX_PATH"] = os.path.join(tmp_dir, "test_index.db")
+        MetadataIndex._instance = None
         try:
             # 1. Initial State (no workspace)
             explorer = ExplorerView(workspace_path=None)
@@ -76,7 +81,12 @@ class TestPKBUISmoke(unittest.TestCase):
             self.assertFalse(explorer.tag_filter_dropdown.visible)
             self.assertTrue(explorer.empty_state.visible)
         finally:
-            shutil.rmtree(tmp_dir)
+            MetadataIndex._instance = old_instance
+            if old_db_env is None:
+                os.environ.pop("DOCCONVERT_INDEX_PATH", None)
+            else:
+                os.environ["DOCCONVERT_INDEX_PATH"] = old_db_env
+            shutil.rmtree(tmp_dir, ignore_errors=True)
 
 
 if __name__ == "__main__":

@@ -56,6 +56,7 @@ class AppState:
     current_palette: str = "Deep Ocean"
     current_theme_mode: str = "System"
     is_processing: bool = False
+    is_switching_tab: bool = False
     status_text: str = "Ready"
     status_color: str | None = None
 
@@ -75,6 +76,7 @@ class AppState:
     sidebar_position: str = "left"
     editor_ratio: float = 0.5
     workspace_folder: str = ""
+    expanded_explorer_paths: list[str] = field(default_factory=list)
     active_activity_tab: str = "explorer"
 
     # Window State & Geometry

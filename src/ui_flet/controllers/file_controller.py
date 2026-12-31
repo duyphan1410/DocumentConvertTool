@@ -938,12 +938,15 @@ class FileController:
             os.path.join(DRAFTS_DIR, f"{tab_id}_meta.json"),
         )
 
-    def save_tab_session(self):
+    def save_tab_session(self, expanded_paths: list[str] | None = None):
         """Persists the full workspace tab session manifest to tab_session.json."""
         try:
             os.makedirs(os.path.dirname(TAB_SESSION_PATH), exist_ok=True)
+            if expanded_paths is not None:
+                self.state.expanded_explorer_paths = expanded_paths
             session_data = {
                 "active_tab_id": self.state.active_tab_id,
+                "expanded_explorer_paths": getattr(self.state, "expanded_explorer_paths", []),
                 "tabs": [
                     {
                         "tab_id": tab.tab_id,
@@ -1030,6 +1033,11 @@ class FileController:
         active_id = res.get("active_tab_id")
 
         self.state.tabs = restored_tabs
+        exp_paths = getattr(self.state, "expanded_explorer_paths", [])
+        if exp_paths:
+            explorer_view = self.app_controls.get("explorer_view")
+            if explorer_view and hasattr(explorer_view, "refresh_tree"):
+                explorer_view.refresh_tree(expanded_paths=set(exp_paths))
         if active_id and any(t.tab_id == active_id for t in restored_tabs):
             self.state.active_tab_id = active_id
         else:
@@ -1140,6 +1148,7 @@ class FileController:
                 with open(TAB_SESSION_PATH, "r", encoding="utf-8") as f:
                     manifest = json.load(f)
                 active_tab_id = manifest.get("active_tab_id")
+                self.state.expanded_explorer_paths = manifest.get("expanded_explorer_paths", [])
                 for item in manifest.get("tabs", []):
                     tid = item.get("tab_id")
                     if not tid:

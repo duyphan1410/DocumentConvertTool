@@ -290,6 +290,8 @@ class DirectoryTreeItem(ft.Column):
         self.active_path = active_path
         self.is_expanded = False
         self._is_loaded = False
+        self._all_entries = []
+        self._rendered_count = 0
 
         self.icon_arrow = ft.Icon(
             ft.Icons.KEYBOARD_ARROW_RIGHT_ROUNDED,
@@ -451,6 +453,10 @@ class DirectoryTreeItem(ft.Column):
             self.children_column.visible = True
         else:
             self.children_column.visible = False
+            self.children_column.controls.clear()
+            self._is_loaded = False
+            self._all_entries = []
+            self._rendered_count = 0
 
         try:
             if self.page:
@@ -461,45 +467,85 @@ class DirectoryTreeItem(ft.Column):
     def _load_children(self):
         self._is_loaded = True
         self.children_column.controls.clear()
+        self._all_entries = []
+        self._rendered_count = 0
         try:
             entries = sorted(os.scandir(self.dir_path), key=lambda e: (not e.is_dir(), e.name.lower()))
             for entry in entries:
                 if entry.name.startswith(".") and entry.name not in (".env",):
                     continue
-                if entry.is_dir():
-                    if entry.name in IGNORED_DIRS:
-                        continue
-                    self.children_column.controls.append(
-                        DirectoryTreeItem(
-                            dir_path=entry.path,
-                            name=entry.name,
-                            depth=self.depth + 1,
-                            on_file_click=self.on_file_click,
-                            on_file_secondary=self.on_file_secondary,
-                            on_folder_secondary=self.on_folder_secondary,
-                            on_move_entry=self.on_move_entry,
-                            active_path=self.active_path,
-                        )
-                    )
-                elif entry.is_file():
-                    is_act = (
-                        os.path.normpath(entry.path) == os.path.normpath(self.active_path)
-                        if self.active_path
-                        else False
-                    )
-                    self.children_column.controls.append(
-                        FileTreeItem(
-                            file_path=entry.path,
-                            name=entry.name,
-                            depth=self.depth + 1,
-                            on_click=self.on_file_click,
-                            on_secondary_tap_down=self.on_file_secondary,
-                            on_move_entry=self.on_move_entry,
-                            is_active=is_act,
-                        )
-                    )
+                is_dir = entry.is_dir()
+                if is_dir and entry.name in IGNORED_DIRS:
+                    continue
+                if is_dir or entry.is_file():
+                    self._all_entries.append((entry.path, entry.name, is_dir))
+            self._render_next_batch(batch_size=200)
         except Exception as ex:
             print(f"[ExplorerView] Failed to scan {self.dir_path}: {ex}")
+
+    def _render_next_batch(self, batch_size: int = 200):
+        # Remove existing "load more" button if present
+        if self.children_column.controls and getattr(self.children_column.controls[-1], "data", None) == "__load_more__":
+            self.children_column.controls.pop()
+
+        end_idx = min(self._rendered_count + batch_size, len(self._all_entries))
+        for path, name, is_dir in self._all_entries[self._rendered_count:end_idx]:
+            if is_dir:
+                self.children_column.controls.append(
+                    DirectoryTreeItem(
+                        dir_path=path,
+                        name=name,
+                        depth=self.depth + 1,
+                        on_file_click=self.on_file_click,
+                        on_file_secondary=self.on_file_secondary,
+                        on_folder_secondary=self.on_folder_secondary,
+                        on_move_entry=self.on_move_entry,
+                        active_path=self.active_path,
+                    )
+                )
+            else:
+                is_act = (
+                    os.path.normpath(path) == os.path.normpath(self.active_path)
+                    if self.active_path
+                    else False
+                )
+                self.children_column.controls.append(
+                    FileTreeItem(
+                        file_path=path,
+                        name=name,
+                        depth=self.depth + 1,
+                        on_click=self.on_file_click,
+                        on_secondary_tap_down=self.on_file_secondary,
+                        on_move_entry=self.on_move_entry,
+                        is_active=is_act,
+                    )
+                )
+        self._rendered_count = end_idx
+
+        remaining = len(self._all_entries) - self._rendered_count
+        if remaining > 0:
+            next_count = min(batch_size, remaining)
+            load_more_btn = ft.Container(
+                data="__load_more__",
+                padding=ft.Padding(left=(self.depth + 1) * 14 + 22, top=4, right=8, bottom=4),
+                ink=True,
+                on_click=lambda e: self._on_load_more_click(),
+                content=ft.Text(
+                    f"Hiện thêm {next_count} mục (còn {remaining})...",
+                    size=12,
+                    italic=True,
+                    color=ft.Colors.BLUE_400,
+                ),
+            )
+            self.children_column.controls.append(load_more_btn)
+
+    def _on_load_more_click(self):
+        self._render_next_batch(batch_size=200)
+        try:
+            if self.page:
+                self.update()
+        except Exception:
+            pass
 
     def collapse_all(self):
         """Recursively collapses this directory and any expanded child directories."""
@@ -510,6 +556,10 @@ class DirectoryTreeItem(ft.Column):
         for ctrl in self.children_column.controls:
             if isinstance(ctrl, DirectoryTreeItem):
                 ctrl.collapse_all()
+        self.children_column.controls.clear()
+        self._is_loaded = False
+        self._all_entries = []
+        self._rendered_count = 0
         try:
             if self.page:
                 self.update()
@@ -1041,7 +1091,7 @@ class ExplorerView(ft.Container):
         if self._on_close_workspace:
             self._on_close_workspace()
 
-    def load_workspace(self, folder_path: str, active_file: str = ""):
+    def load_workspace(self, folder_path: str, active_file: str = "", expanded_paths: Optional[set[str]] = None):
         """Sets the root workspace directory and asynchronously scans files."""
         self.workspace_path = folder_path
         self.active_file_path = active_file
@@ -1059,7 +1109,7 @@ class ExplorerView(ft.Container):
         self.empty_state.visible = not bool(folder_path)
         self.tree_list.visible = bool(folder_path)
         self.refresh_tags()
-        self.refresh_tree()
+        self.refresh_tree(expanded_paths=expanded_paths)
 
     def refresh_tags(self):
         """Reloads available tags from MetadataIndex into tag_filter_dropdown."""
@@ -1213,11 +1263,18 @@ class ExplorerView(ft.Container):
         _collect(self.tree_list.controls)
         return expanded
 
-    def refresh_tree(self):
+    def get_expanded_paths_if_not_filtered(self) -> Optional[list[str]]:
+        """Returns sorted expanded paths, or None if search/tag filter is currently active."""
+        if getattr(self.filter_input, "value", "") or getattr(self.tag_filter_dropdown, "value", ""):
+            return None
+        return sorted(self._collect_expanded_paths())
+
+    def refresh_tree(self, expanded_paths: Optional[set[str]] = None):
         """Scans the root workspace folder asynchronously while preserving expanded folder states."""
         if not self.workspace_path or not os.path.isdir(self.workspace_path):
             return
-        expanded_paths = self._collect_expanded_paths()
+        if expanded_paths is None:
+            expanded_paths = self._collect_expanded_paths()
         try:
             loop = asyncio.get_running_loop()
             loop.create_task(self._async_scan_root(expanded_paths=expanded_paths))
@@ -1305,19 +1362,21 @@ class ExplorerView(ft.Container):
             self._is_scanning = False
 
     def set_active_file(self, file_path: str):
-        """Highlights the active open file in the tree."""
+        """Highlights the active open file in the tree and auto-expands parent folders."""
         self.active_file_path = file_path
-        # Recursively update active status on items
+        norm_file = os.path.normpath(file_path) if file_path else ""
+
         def _update_items(controls):
             for ctrl in controls:
                 if isinstance(ctrl, FileTreeItem):
-                    ctrl.set_active(
-                        os.path.normpath(ctrl.file_path) == os.path.normpath(file_path)
-                        if file_path
-                        else False
-                    )
+                    is_act = (os.path.normpath(ctrl.file_path) == norm_file) if norm_file else False
+                    ctrl.set_active(is_act)
                 elif isinstance(ctrl, DirectoryTreeItem):
                     ctrl.active_path = file_path
+                    if norm_file:
+                        norm_dir = os.path.normpath(ctrl.dir_path)
+                        if norm_file.startswith(norm_dir + os.sep) and not ctrl.is_expanded:
+                            ctrl._toggle_expand()
                     _update_items(ctrl.children_column.controls)
 
         _update_items(self.tree_list.controls)
